@@ -82,8 +82,13 @@ async def read_profile(name: str):
     if profile:
         logger.info(f"Profile: {profile.name}")
         logger.info(f"Source: {profile.source}")
-        logger.info(f"Qualitative: {json.dumps([q.model_dump() for q in profile.qualitative], indent=2)}")
-        logger.info(f"Quantitative: {json.dumps([q.model_dump() for q in profile.quantitative], indent=2)}")
+        logger.info(f"Persona: {json.dumps(profile.persona.model_dump(), indent=2)}")
+        logger.info(f"Configuration: {json.dumps(profile.configuration.model_dump(), indent=2)}")
+        for section_name in ("asset_evaluation", "macro_evaluation"):
+            section = getattr(profile, section_name)
+            logger.info(f"{section_name}:")
+            logger.info(f"  Qualitative: {json.dumps([q.model_dump() for q in section.qualitative], indent=4)}")
+            logger.info(f"  Quantitative: {json.dumps([q.model_dump() for q in section.quantitative], indent=4)}")
     else:
         logger.error(f"Profile '{name}' not found.")
 
@@ -102,10 +107,11 @@ async def available_analysis():
 
 @app.command()
 def available_tools():
-    from src.tools import CUSTOM_TOOLS_MAP
+    from src.tools import toolmanager
     logger.info("Available Tools:")
-    for tool, desc in CUSTOM_TOOLS_MAP.items():
-        logger.info(f"- {tool}: {desc}")
+    for name in toolmanager.list_tools():
+        spec = toolmanager.tools[name]
+        logger.info(f"- {name}: {spec.description or 'No description'}")
 
 @app.command()
 @coro

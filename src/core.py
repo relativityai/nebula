@@ -6,7 +6,7 @@ import string
 from typing import List, Optional, Dict, Any
 from loguru import logger
 from datetime import datetime
-from src.db.models import Profile, AnalysisRun, QuantitativeCriterion
+from src.db.models import Profile, AnalysisRun, QuantitativeCriterion, QualitativeParam, EvaluationSection, Persona, Configuration
 from src.agentic_analysis.agent import NebulaAgent
 import pandas as pd
 import httpx
@@ -128,7 +128,7 @@ def fetch_live_price_and_pe(symbol: str) -> dict:
 
 async def fetch_financial_ratios(source: str, symbol: str):
     voyager_base_url = os.getenv("VOYAGER_URL", "http://localhost:8001")
-    url = f"{voyager_base_url}/financial-ratios"
+    url = f"{voyager_base_url}/equity/data/ratios"
     params = {"symbol": symbol, "source": source, "consolidated": "Consolidated"}
     async with httpx.AsyncClient() as client:
         try:
@@ -211,29 +211,37 @@ async def perform_analysis_task(analysis_id: str, api_keys: dict = None):
         total_weighted_quant_score = 0.0
         total_quant_weight = 0.0
 
-        if run.quantitative and run.source:
+        eval_sections = [
+            ("asset_evaluation", run.asset_evaluation),
+            ("macro_evaluation", run.macro_evaluation),
+        ]
+
+        if run.source:
             data = await fetch_financial_ratios(run.source, run.symbol)
 
             if data:
-                for criterion in run.quantitative:
-                    metric = criterion.metric
-                    val = _find_metric(data, metric, criterion.category)
+                for section_name, section in eval_sections:
+                    for criterion in section.quantitative:
+                        metric = criterion.metric
+                        val = _find_metric(data, metric, criterion.category)
 
-                    score = evaluate_metric(val, criterion)
+                        score = evaluate_metric(val, criterion)
 
-                    quant_results[metric] = {
-                        "value": val,
-                        "score": round(score, 4),
-                        "weightage": criterion.weightage,
-                        "category": criterion.category,
-                        "metric_name": criterion.metric_name,
-                        "operator": criterion.operator,
-                        "threshold": criterion.value
-                    }
+                        key = f"{section_name}:{metric}"
+                        quant_results[key] = {
+                            "value": val,
+                            "score": round(score, 4),
+                            "weightage": criterion.weightage,
+                            "category": criterion.category,
+                            "metric_name": criterion.metric_name,
+                            "operator": criterion.operator,
+                            "threshold": criterion.value,
+                            "section": section_name,
+                        }
 
-                    weighted = score * criterion.weightage
-                    total_weighted_quant_score += weighted
-                    total_quant_weight += criterion.weightage
+                        weighted = score * criterion.weightage
+                        total_weighted_quant_score += weighted
+                        total_quant_weight += criterion.weightage
 
         final_quant_score = (total_weighted_quant_score / total_quant_weight * 100) if total_quant_weight > 0 else 0.0
 
@@ -247,48 +255,50 @@ async def perform_analysis_task(analysis_id: str, api_keys: dict = None):
         agent_api_key = _resolve_api_key(run.model, api_keys)
         agent = NebulaAgent(model=run.model, api_key=agent_api_key, rpm=10)
 
-        for qual_cfg in run.qualitative:
-            param = qual_cfg.parameter
-            guidelines = qual_cfg.content
-            weight = qual_cfg.weightage
-            if not param:
-                continue
+        for section_name, section in eval_sections:
+            for qual_cfg in section.qualitative:
+                param = qual_cfg.parameter
+                guidelines = qual_cfg.content
+                weight = qual_cfg.weightage
+                if not param:
+                    continue
 
-            param_error = None
-            try:
-                result = await agent.analyze_parameter(
-                    symbol=run.symbol,
-                    parameter=param,
-                    guidelines=guidelines,
-                    documents=run.documents,
-                    web_search=run.web_search,
-                    web_sources=run.web_sources,
-                    source=run.source,
-                )
-                score = result["score"]
-                analysis_text = result["analysis"]
-                if result.get("error"):
-                    param_error = result["error"]
-                qual_tool_calls[param] = result.get("tool_calls", [])
-            except Exception as e:
-                logger.error(f"LLM qualitative analysis failed for '{param}': {e}")
-                score = 50.0
-                analysis_text = f"Analysis failed: {str(e)}"
-                param_error = str(e)
-                qual_tool_calls[param] = []
+                param_error = None
+                try:
+                    result = await agent.analyze_parameter(
+                        symbol=run.symbol,
+                        parameter=param,
+                        guidelines=guidelines,
+                        documents=run.documents,
+                        web_search=run.web_search,
+                        web_sources=run.web_sources,
+                        source=run.source,
+                    )
+                    score = min(result["score"], 100.0)
+                    analysis_text = result["analysis"]
+                    if result.get("error"):
+                        param_error = result["error"]
+                    qual_tool_calls[param] = result.get("tool_calls", [])
+                except Exception as e:
+                    logger.error(f"LLM qualitative analysis failed for '{param}': {e}")
+                    score = 50.0
+                    analysis_text = f"Analysis failed: {str(e)}"
+                    param_error = str(e)
+                    qual_tool_calls[param] = []
 
-            if param_error:
-                qual_errors.append(f"{param}: {param_error}")
+                if param_error:
+                    qual_errors.append(f"{section_name}:{param}: {param_error}")
 
-            qual_results[param] = {
-                "analysis": analysis_text,
-                "score": score,
-                "weightage": weight,
-                "error": param_error,
-            }
+                qual_results[param] = {
+                    "analysis": analysis_text,
+                    "score": score,
+                    "weightage": weight,
+                    "error": param_error,
+                    "section": section_name,
+                }
 
-            total_weighted_qual_score += score * weight
-            total_qual_weight += weight
+                total_weighted_qual_score += score * weight
+                total_qual_weight += weight
 
         final_qual_score = (total_weighted_qual_score / total_qual_weight) if total_qual_weight > 0 else 0.0
 
@@ -306,7 +316,8 @@ async def perform_analysis_task(analysis_id: str, api_keys: dict = None):
 
         if qual_errors:
             run.error = "; ".join(qual_errors)
-            if len(qual_errors) == len(run.qualitative):
+            total_qual_params = sum(len(s.qualitative) for _, s in eval_sections)
+            if len(qual_errors) == total_qual_params:
                 run.status = "FAILED"
                 logger.warning(f"Analysis {analysis_id} failed: all qualitative params had errors")
             else:
@@ -359,8 +370,10 @@ async def run_analysis_logic(
         share_name=share_name,
         profile=profile_name,
         source=profile.source,
-        qualitative=profile.qualitative,
-        quantitative=profile.quantitative,
+        persona=profile.persona,
+        configuration=profile.configuration,
+        asset_evaluation=profile.asset_evaluation,
+        macro_evaluation=profile.macro_evaluation,
         model=model,
         analysis_id=aid,
         documents=documents or [],
@@ -390,24 +403,83 @@ async def save_profile_logic(data: Dict[str, Any]):
     if not name:
         raise ValueError("Profile name is missing")
 
+    def _parse_qualitative(items):
+        return [QualitativeParam(**q) for q in items] if items else []
+
+    def _parse_quantitative(items):
+        return [QuantitativeCriterion(**q) for q in items] if items else []
+
+    def _parse_eval_section(section_data):
+        if not section_data:
+            return EvaluationSection()
+        return EvaluationSection(
+            qualitative=_parse_qualitative(section_data.get("qualitative", [])),
+            quantitative=_parse_quantitative(section_data.get("quantitative", [])),
+        )
+
     profile = await Profile.find_one({"name": name})
     if profile:
         if "source" in data:
             profile.source = data["source"]
-        if "qualitative" in data:
-            profile.qualitative = [QualitativeParam(**q) for q in data["qualitative"]]
-        if "quantitative" in data:
-            profile.quantitative = [QuantitativeCriterion(**q) for q in data["quantitative"]]
+        if "persona" in data:
+            profile.persona = Persona(**data["persona"]) if isinstance(data["persona"], dict) else data["persona"]
+        if "configuration" in data:
+            cfg = data["configuration"]
+            if isinstance(cfg, dict):
+                profile.configuration = Configuration(
+                    market_options=cfg.get("market_options", []),
+                    asset_class=cfg.get("asset_class", []),
+                    universe_cap=cfg.get("universe_cap", []),
+                    universe_sector=cfg.get("universe_sector", []),
+                )
+            else:
+                profile.configuration = cfg
+        for section_key in ("asset_evaluation", "macro_evaluation"):
+            if section_key in data:
+                setattr(profile, section_key, _parse_eval_section(data[section_key]))
         await profile.save()
     else:
+        persona = Persona(**data["persona"]) if data.get("persona") else Persona()
+        cfg_data = data.get("configuration", {})
+        configuration = Configuration(
+            market_options=cfg_data.get("market_options", []) if isinstance(cfg_data, dict) else [],
+            asset_class=cfg_data.get("asset_class", []) if isinstance(cfg_data, dict) else [],
+            universe_cap=cfg_data.get("universe_cap", []) if isinstance(cfg_data, dict) else [],
+            universe_sector=cfg_data.get("universe_sector", []) if isinstance(cfg_data, dict) else [],
+        )
         profile = Profile(
             name=name,
             source=data.get("source", ""),
-            qualitative=[QualitativeParam(**q) for q in data.get("qualitative", [])],
-            quantitative=[QuantitativeCriterion(**q) for q in data.get("quantitative", [])]
+            persona=persona,
+            configuration=configuration,
+            asset_evaluation=_parse_eval_section(data.get("asset_evaluation")),
+            macro_evaluation=_parse_eval_section(data.get("macro_evaluation")),
         )
         await profile.insert()
     return profile
+
+
+async def create_template_logic(name: str, sources: List[str] = None):
+    import os
+    templates_dir = os.path.join(os.path.dirname(__file__), "..", "templates")
+    os.makedirs(templates_dir, exist_ok=True)
+    filename = os.path.join(templates_dir, f"{name}.json")
+    template = {
+        "name": name,
+        "source": "",
+        "persona": {"philosophy_and_mindset": ""},
+        "configuration": {
+            "market_options": [],
+            "asset_class": [],
+            "universe_cap": [],
+            "universe_sector": []
+        },
+        "asset_evaluation": {"qualitative": [], "quantitative": []},
+        "macro_evaluation": {"qualitative": [], "quantitative": []}
+    }
+    with open(filename, "w") as f:
+        json.dump(template, f, indent=2)
+    return filename
 
 
 async def get_available_profiles_logic():

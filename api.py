@@ -8,7 +8,10 @@ from loguru import logger
 from typing import Dict, Any, Optional, List, Union
 from contextlib import asynccontextmanager
 from src.db.connection import init_db
-from src.db.models import Profile, QualitativeParam, QuantitativeCriterion
+from src.db.models import (
+    Profile, QualitativeParam, QuantitativeCriterion,
+    Persona, Configuration, EvaluationSection
+)
 from src.core import (
     run_analysis_logic,
     get_run_scores_logic,
@@ -28,8 +31,10 @@ class ProfileModel(BaseModel):
     id: Union[PydanticObjectId, str] = Field(..., alias="_id")
     name: Optional[str] = None
     source: Optional[str] = None
-    qualitative: Optional[List[QualitativeParam]] = None
-    quantitative: Optional[List[QuantitativeCriterion]] = None
+    persona: Optional[Persona] = None
+    configuration: Optional[Configuration] = None
+    asset_evaluation: Optional[EvaluationSection] = None
+    macro_evaluation: Optional[EvaluationSection] = None
 
     model_config = {
         "populate_by_name": True,
@@ -38,12 +43,22 @@ class ProfileModel(BaseModel):
                 "id": "6a15dcadcc56b79582c6a5f9",
                 "name": "Quality Growth Profile",
                 "source": "NSE",
-                "qualitative": [
-                    {"parameter": "Management Quality", "content": "Strong board with industry experience", "weightage": 8}
-                ],
-                "quantitative": [
-                    {"category": "raw_income_statement", "metric": "RevenueFromOperations", "metric_name": "Revenue from Operations", "metric_type": "currency", "weightage": 7, "operator": "gt", "value": 10000000, "value_upper": None}
-                ]
+                "persona": {"philosophy_and_mindset": "Long-term quality growth investor"},
+                "configuration": {
+                    "market_options": ["IN"],
+                    "asset_class": ["stocks"],
+                    "universe_cap": ["large", "mid"],
+                    "universe_sector": ["auto", "pharma"]
+                },
+                "asset_evaluation": {
+                    "qualitative": [
+                        {"parameter": "Management Quality", "content": "Strong board with industry experience", "weightage": 8}
+                    ],
+                    "quantitative": [
+                        {"category": "raw_income_statement", "metric": "RevenueFromOperations", "metric_name": "Revenue from Operations", "metric_type": "currency", "weightage": 7, "operator": "gt", "value": 10000000, "value_upper": None}
+                    ]
+                },
+                "macro_evaluation": {"qualitative": [], "quantitative": []}
             }
         }
     }
@@ -54,8 +69,10 @@ class ProfileInfo(BaseModel):
     name: str
     source: str
     created_at: datetime
-    qualitative: Optional[List[Any]] = None
-    quantitative: Optional[List[Any]] = None
+    persona: Optional[Persona] = None
+    configuration: Optional[Configuration] = None
+    asset_evaluation: Optional[EvaluationSection] = None
+    macro_evaluation: Optional[EvaluationSection] = None
 
     model_config = {"populate_by_name": True}
 
@@ -195,7 +212,7 @@ async def create_profile(
         
     data = {"name": name, "id": "", "_id": "", "ok": 0, "created_at": ""}
     try:
-        profile = Profile(name=name, source="", qualitative=[], quantitative=[])
+        profile = Profile(name=name, source="")
         await profile.insert()
 
         data["id"] = str(profile.id)
@@ -218,10 +235,14 @@ async def update_profile(profile: ProfileModel):
         p.name = profile.name
     if profile.source is not None:
         p.source = profile.source
-    if profile.qualitative is not None:
-        p.qualitative = profile.qualitative
-    if profile.quantitative is not None:
-        p.quantitative = profile.quantitative
+    if profile.persona is not None:
+        p.persona = profile.persona
+    if profile.configuration is not None:
+        p.configuration = profile.configuration
+    if profile.asset_evaluation is not None:
+        p.asset_evaluation = profile.asset_evaluation
+    if profile.macro_evaluation is not None:
+        p.macro_evaluation = profile.macro_evaluation
     
     await p.save()
     return {"ok": 1}
@@ -266,8 +287,10 @@ async def read_analysis(id: str):
         "quantitative_analysis": run.runs.get("latest_quant", {}),
         "qualitative_analysis": run.runs.get("latest_qual", {}),
         "qualitative_tool_calls": run.runs.get("qual_tool_calls", {}),
-        "qualitative": [json.loads(q.model_dump_json()) for q in run.qualitative],
-        "quantitative": [json.loads(q.model_dump_json()) for q in run.quantitative],
+        "persona": json.loads(run.persona.model_dump_json()),
+        "configuration": json.loads(run.configuration.model_dump_json()),
+        "asset_evaluation": json.loads(run.asset_evaluation.model_dump_json()),
+        "macro_evaluation": json.loads(run.macro_evaluation.model_dump_json()),
         "error": run.error,
         "created_at": run.created_at,
         "end_time": run.end_time,

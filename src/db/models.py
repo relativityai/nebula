@@ -1,6 +1,6 @@
 from beanie import Document, Indexed
 from datetime import datetime, timezone
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Literal
 from pydantic import BaseModel, Field
 
 
@@ -23,19 +23,38 @@ class QuantitativeCriterion(BaseModel):
     category: str
     metric: str
     metric_name: str
-    metric_type: str  # "number" | "currency" | "percentage" | "date" | "text"
-    weightage: int = Field(default=5, ge=1, le=10)
-    operator: str     # "gt" | "gte" | "lt" | "lte" | "eq" | "between" | "before" | "after"
+    metric_type: Literal["number", "currency", "percentage", "date", "text"]
+    operator: Literal["gt", "gte", "lt", "lte", "eq", "neq", "between", "before", "after"]
     value: Any
     value_upper: Optional[Any] = None
+    weightage: int = Field(default=5, ge=1, le=10)
+
+
+class Persona(BaseModel):
+    philosophy_and_mindset: str = ""
+
+
+class Configuration(BaseModel):
+    market_options: List[str] = []
+    asset_class: List[str] = []
+    universe_cap: List[str] = []
+    universe_sector: List[str] = []
+
+
+class EvaluationSection(BaseModel):
+    qualitative: List[QualitativeParam] = []
+    quantitative: List[QuantitativeCriterion] = []
 
 
 class Profile(Document):
     name: Indexed(str, unique=True)
     source: str = ""
-    qualitative: List[QualitativeParam] = []
-    quantitative: List[QuantitativeCriterion] = []
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    persona: Persona = Field(default_factory=Persona)
+    configuration: Configuration = Field(default_factory=Configuration)
+    asset_evaluation: EvaluationSection = Field(default_factory=EvaluationSection)
+    macro_evaluation: EvaluationSection = Field(default_factory=EvaluationSection)
 
     class Settings:
         name = "profiles"
@@ -48,8 +67,12 @@ class AnalysisRun(Document):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     profile: str
     source: str = ""
-    qualitative: List[QualitativeParam] = []
-    quantitative: List[QuantitativeCriterion] = []
+
+    persona: Persona = Field(default_factory=Persona)
+    configuration: Configuration = Field(default_factory=Configuration)
+    asset_evaluation: EvaluationSection = Field(default_factory=EvaluationSection)
+    macro_evaluation: EvaluationSection = Field(default_factory=EvaluationSection)
+
     model: str
     status: str = "PENDING"
     total_score: float = 0.0
